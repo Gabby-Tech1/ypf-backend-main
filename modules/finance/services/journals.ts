@@ -172,13 +172,15 @@ export interface DraftInput {
   postingDate: string;
   memo: string;
   lines: JournalLineInput[];
+  /** OPENING: day-one balances, which may include control accounts (only once per entity). */
+  journalType?: "MANUAL" | "OPENING";
 }
 
 async function validateDraft(db: Tx | typeof dbClient.db, input: DraftInput) {
   if (!DATE.test(input.postingDate)) throw new ApiError("postingDate must be YYYY-MM-DD", 400);
   if (!input.memo.trim()) throw new ApiError("A memo is required", 400);
   const accounts = await loadAccounts(db, input.entityId, input.lines.map((l) => l.accountId));
-  const result = validateJournalLines(input.lines, accounts);
+  const result = validateJournalLines(input.lines, accounts, { allowControlAccounts: input.journalType === "OPENING" });
   if (result.problems.length > 0) {
     const first = result.problems[0];
     const err = new ApiError(`${first.line ? `Line ${first.line}: ` : ""}${first.message}`, 422, "INVALID_JOURNAL");
@@ -197,7 +199,7 @@ export async function createDraft(input: DraftInput, actor: Actor, request?: Req
       .insert(JournalEntries)
       .values({
         entityId: input.entityId,
-        journalType: "MANUAL",
+        journalType: input.journalType ?? "MANUAL",
         postingDate: input.postingDate,
         memo: input.memo.trim(),
         currency: entity.baseCurrency,
@@ -223,7 +225,7 @@ export async function updateDraft(id: string, input: Omit<DraftInput, "entityId"
     const entry = await lockEntry(tx, id);
     if (entry.status !== "DRAFT") throw new ApiError("Only drafts can be edited", 409, "NOT_DRAFT");
     if (entry.createdBy !== by) throw new ApiError("Only the person who drafted this journal can edit it", 403);
-    await validateDraft(tx, { ...input, entityId: entry.entityId });
+    await validateDraft(tx, { ...input, entityId: entry.entityId, journalType: entry.journalType === "OPENING" ? "OPENING" : "MANUAL" });
     await tx.delete(JournalLines).where(eq(JournalLines.entryId, id));
     await tx.insert(JournalLines).values(lineValues(id, input.lines));
     const [updated] = await tx
@@ -269,6 +271,7 @@ export async function submitDraft(id: string, actor: Actor, request?: RequestCon
       postingDate: entry.postingDate,
       memo: entry.memo,
       lines: lines.map((l) => ({ ...l, debit: normalise(l.debit), credit: normalise(l.credit), description: l.description ?? undefined })),
+      journalType: entry.journalType === "OPENING" ? "OPENING" : "MANUAL",
     });
     const period = await periodFor(tx, entry.entityId, entry.postingDate);
     if (!period) throw new ApiError(`No fiscal period covers ${entry.postingDate}.`, 422, "NO_FISCAL_PERIOD");
@@ -510,17 +513,50 @@ export async function listJournals(filters: {
   from?: string;
   to?: string;
   limit?: number;
+  /** Also return each entry's lines (with account code and name). */
+  includeLines?: boolean;
 }) {
   const conditions: SQL[] = [eq(JournalEntries.entityId, filters.entityId)];
   if (filters.status) conditions.push(eq(JournalEntries.status, filters.status));
   if (filters.journalType) conditions.push(eq(JournalEntries.journalType, filters.journalType));
   if (filters.from) conditions.push(gte(JournalEntries.postingDate, filters.from));
   if (filters.to) conditions.push(lte(JournalEntries.postingDate, filters.to));
-  return dbClient.db
+  const entries = await dbClient.db
     .select()
     .from(JournalEntries)
     .where(and(...conditions))
     .orderBy(desc(JournalEntries.postingDate), desc(JournalEntries.createdAt))
     .limit(Math.min(filters.limit ?? 100, 500));
+  if (entries.length === 0) return [];
+
+  // Totals for every entry (and lines when asked) in one query, not one per entry.
+  const rows = await dbClient.db
+    .select({ line: JournalLines, accountCode: Accounts.code, accountName: Accounts.name })
+    .from(JournalLines)
+    .innerJoin(Accounts, eq(JournalLines.accountId, Accounts.id))
+    .where(inArray(JournalLines.entryId, entries.map((e) => e.id)))
+    .orderBy(asc(JournalLines.entryId), asc(JournalLines.lineNo));
+  const byEntry = new Map<string, typeof rows>();
+  for (const r of rows) byEntry.set(r.line.entryId, [...(byEntry.get(r.line.entryId) ?? []), r]);
+
+  return entries.map((entry) => {
+    const lines = byEntry.get(entry.id) ?? [];
+    return {
+      ...entry,
+      totalDebit: sumLines(lines.map((l) => l.line), "debit"),
+      totalCredit: sumLines(lines.map((l) => l.line), "credit"),
+      ...(filters.includeLines
+        ? {
+            lines: lines.map((l) => ({
+              ...l.line,
+              debit: normalise(l.line.debit),
+              credit: normalise(l.line.credit),
+              accountCode: l.accountCode,
+              accountName: l.accountName,
+            })),
+          }
+        : {}),
+    };
+  });
 }
 

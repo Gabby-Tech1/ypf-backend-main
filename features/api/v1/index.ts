@@ -1,4 +1,6 @@
 import { Router } from "express";
+import verifyRouter from "./verify";
+import notificationsRouter from "./notifications";
 import authRouter from "./auth";
 import usersRouter from "./users";
 import projectsRouter from "./projects";
@@ -31,6 +33,9 @@ import birthdaysRouter from "./birthdays";
 import { maintenanceGate } from "@/shared/middlewares/maintenance";
 import { coreRouter } from "@/modules/core/routes";
 import { financeRouter } from "@/modules/finance/routes";
+import { hrRouter } from "@/modules/hr/routes";
+import { studioRouter } from "@/modules/studio/routes";
+import { pulseRouter } from "@/modules/pulse/routes";
 import { authenticateLax } from "@/shared/middlewares/auth";
 
 const apiRouter = Router();
@@ -73,7 +78,12 @@ apiRouter.use("/maintenance", maintenanceRouter);
 apiRouter.use("/sms", smsRouter);
 apiRouter.use("/public-team", publicTeamRouter);
 apiRouter.use("/birthdays", birthdaysRouter);
+apiRouter.use("/verify", verifyRouter);
+apiRouter.use("/notifications", notificationsRouter);
 apiRouter.use("/core", coreRouter);
 apiRouter.use("/finance", financeRouter);
+apiRouter.use("/hr", hrRouter);
+apiRouter.use("/studio", studioRouter);
+apiRouter.use("/pulse", pulseRouter);
 
 export default apiRouter;
