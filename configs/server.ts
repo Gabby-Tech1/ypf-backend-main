@@ -11,7 +11,7 @@ import { errorHandler } from "@/shared/middlewares/errorHandler";
 import variables from "@/configs/env";
 // import { filter } from "@/shared/middlewares";
 import apiRouter from "@/features/api/v1";
-import { swaggerSpec } from "@/configs/docs";
+import { swaggerSpec, swaggerUiOptions } from "@/configs/docs";
 import { rateLimit } from "@/shared/middlewares/rateLimit";
 import { Server as SocketIOServer } from "socket.io";
 import ws from "./ws";
@@ -114,7 +114,13 @@ app.get("/", (req, res) => {
 
 // Cheap liveness probe — every container orchestrator's default check.
 // Just confirms the process is up and the Express loop is responsive.
+// A person opening it in a browser gets the live status page instead; a
+// monitor or script (Accept: */*, application/json or none) still gets JSON.
 app.get("/health", (req, res) => {
+  if (req.accepts(["json", "html"]) === "html") {
+    res.setHeader("Cache-Control", "no-store");
+    return res.sendFile(path.join(process.cwd(), "public", "health.html"));
+  }
   res.status(200).json({
     success: true,
     data: {
@@ -147,7 +153,7 @@ app.get("/healthz", async (req, res) => {
   });
 });
 
-app.use("/docs", swaggerUi.serve, swaggerUi.setup(swaggerSpec));
+app.use("/docs", swaggerUi.serve, swaggerUi.setup(swaggerSpec, swaggerUiOptions));
 app.use("/api/v1", apiRouter);
 
 const server = http.createServer(app);

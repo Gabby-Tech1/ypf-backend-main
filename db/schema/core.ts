@@ -120,6 +120,11 @@ export const Constituents = core.table(
     city: text("city"),
     campus: text("campus"),
     nationalIdType: NationalIdTypeEnum("national_id_type"),
+    // The Ghana Card number, encrypted (context "core.constituents.national_id_number").
+    // We take the number only; we never ask for or keep a photo of the card.
+    nationalIdNumberEnc: text("national_id_number_enc"),
+    // Legacy: ID card images sent by an older version of the form. No longer
+    // accepted or shown; kept only until the stored files are cleared.
     nationalIdDocumentId: uuid("national_id_document_id").references(
       () => Documents.id,
     ),
@@ -221,6 +226,12 @@ export const Members = core.table(
     startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
     endedAt: timestamp("ended_at", { withTimezone: true }),
     status: MemberStatusEnum().default("ACTIVE").notNull(),
+    // When the membership card runs out. Starts at one year from joining and
+    // moves forward a year each time a super admin renews it. "Member since"
+    // (startedAt) never changes. Null only on rows made before this column.
+    validUntil: timestamp("valid_until", { withTimezone: true }),
+    // Set when the member asks for a renewal; cleared when it's renewed.
+    renewalRequestedAt: timestamp("renewal_requested_at", { withTimezone: true }),
   },
   (table) => [
     // Index for constituent membership lookups
@@ -229,6 +240,26 @@ export const Members = core.table(
       table.endedAt,
     ),
   ],
+);
+
+/** Every membership card renewal: the dates before and after, and who renewed it. */
+export const MemberRenewals = core.table(
+  "member_renewals",
+  {
+    id: uuid().defaultRandom().primaryKey(),
+    memberId: uuid("member_id")
+      .notNull()
+      .references(() => Members.id, { onDelete: "cascade" }),
+    fromValidUntil: timestamp("from_valid_until", { withTimezone: true }).notNull(),
+    toValidUntil: timestamp("to_valid_until", { withTimezone: true }).notNull(),
+    renewedBy: uuid("renewed_by").references(() => Constituents.id, {
+      onDelete: "set null",
+    }),
+    renewedAt: timestamp("renewed_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [index("idx_member_renewals_member").on(table.memberId, table.renewedAt)],
 );
 
 /** Every change to a membership's status: who changed it, when and why. */
